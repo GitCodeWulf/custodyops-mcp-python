@@ -2,8 +2,43 @@
 import os
 import json
 from typing import List, Dict, Any
-from fastapi import FastAPI, Request, Response
+from datetime import datetime, timedelta
+import jwt
+from fastapi import FastAPI, Request, Response, HTTPException
+from pydantic import BaseModel
 from fastmcp import FastMCP
+
+# ---- JWT Config ----
+JWT_SECRET = os.getenv("JWT_SECRET", "your-secret-key-change-in-production")
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRY_HOURS = 24
+
+class TokenRequest(BaseModel):
+    auth_token: str
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    expires_in: int
+
+def create_jwt_token(auth_token: str) -> str:
+    """Create a JWT token valid for JWT_EXPIRY_HOURS."""
+    payload = {
+        "sub": "custodyops-mcp",
+        "iat": datetime.utcnow(),
+        "exp": datetime.utcnow() + timedelta(hours=JWT_EXPIRY_HOURS)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def verify_jwt_token(token: str) -> bool:
+    """Verify JWT token is valid."""
+    try:
+        jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        return True
+    except jwt.ExpiredSignatureError:
+        return False
+    except jwt.InvalidTokenError:
+        return False
 
 # ---- MCP server metadata ----
 mcp = FastMCP(name="custodyops-mcp", version="1.0.0")
@@ -57,6 +92,19 @@ app = FastAPI()
 
 AUTH_TOKEN = os.getenv("AUTH_TOKEN", "")  # set this in env (Render/locally)
 
+@app.post("/token")
+async def get_token(request: TokenRequest):
+    """Issue JWT token if AUTH_TOKEN is valid."""
+    if not AUTH_TOKEN or request.auth_token != AUTH_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+    
+    token = create_jwt_token(request.auth_token)
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in=JWT_EXPIRY_HOURS * 3600
+    )
+
 @app.get("/mcp")
 async def list_mcp_tools():
     """List available MCP tools (GET endpoint for browser testing)."""
@@ -71,20 +119,22 @@ async def list_mcp_tools():
             }
             for tool in tools
         ],
-        "note": "Use POST /mcp with Authorization header to call tools"
+        "note": "Use POST /mcp with JWT token in Authorization header to call tools"
     }
 
 
 @app.post("/mcp")
 async def handle_mcp(request: Request):
-    # Minimal Bearer check (protects your public endpoint)
+    """Call MCP tools with JWT authentication."""
     auth = request.headers.get("authorization", "")
     token = auth.replace("Bearer ", "").strip() if auth else ""
-    if not AUTH_TOKEN or token != AUTH_TOKEN:
+    
+    # Verify JWT token
+    if not token or not verify_jwt_token(token):
         return Response(
             content=json.dumps({
                 "jsonrpc": "2.0",
-                "error": {"code": 401, "message": "Unauthorized"},
+                "error": {"code": 401, "message": "Invalid or expired JWT token"},
                 "id": None
             }),
             media_type="application/json",
