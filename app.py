@@ -1,6 +1,7 @@
 
 import os
 import json
+import logging
 from typing import List, Dict, Any
 from datetime import datetime, timedelta
 import jwt
@@ -35,9 +36,14 @@ def verify_jwt_token(token: str) -> bool:
     try:
         jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         return True
-    except jwt.ExpiredSignatureError:
+    except jwt.ExpiredSignatureError as e:
+        logging.warning("JWT expired: %s", str(e))
         return False
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError as e:
+        logging.warning("Invalid JWT token: %s", str(e))
+        return False
+    except Exception as e:
+        logging.exception("Unexpected error verifying JWT: %s", str(e))
         return False
 
 # ---- MCP server metadata ----
